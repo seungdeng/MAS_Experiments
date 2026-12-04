@@ -22,28 +22,11 @@
 
 ## 체크리스트 실험
 
-[체크리스트 실험 코드](260920_agent%20failure%20diagnosis/)는 동일한 실행 로그에 대해 **All-at-Once (AAO)**와 **체크리스트 기반 귀인 (CKL)**을 비교합니다. CKL은 로그에서 진단에 필요한 정보가 있는지 확인하고, 필수 근거가 빠진 항목을 판단 불가로 표시합니다.
+최종 원고에서는 **Gemini 3.7 Flash**로 AgentErrorBench와 Who&When의 실행 로그 **334건**을 평가했습니다. 실행 로그만 사용하는 All-at-Once (AAO)와, 진단 가능한 오류 항목의 판정 결과를 로그와 함께 사용하는 제안 방법을 비교했습니다.
 
-```mermaid
-flowchart TD
-    A["벤치마크 실행 로그"] --> B["공통 형식으로 정규화"]
-    B --> C["AAO · 전체 로그로 실패 단계 예측"]
-    B --> D["CKL · 체크리스트 판정"]
-    D --> E["로그와 판정 결과로 실패 단계 예측"]
-    C --> F["정답 단계와 비교"]
-    E --> F
-```
+ALFWorld에서 단계 정확도가 **17.0% → 24.0%**로 가장 크게 향상됐습니다. 평가한 네 데이터셋에서는 진단 커버리지가 높을수록 단계 정확도 향상 폭이 컸습니다.
 
-| 벤치마크 | 실행 로그 |
-| --- | ---: |
-| Who&When | 184건 |
-| AgentErrorBench | 200건 |
-| AgentRx τ-bench | 29건 |
-| **합계** | **413건** |
-
-평가는 **정답 단계와의 정확 일치 및 ±1·±3·±5단계 이내 일치**를 집계합니다. 정답 라벨이 있는 경우 에이전트·모듈 일치율도 확인할 수 있습니다.
-
-[체크리스트 판정 결과](260920_agent%20failure%20diagnosis/results/ckl/) · [실패 원인 귀속 결과](260920_agent%20failure%20diagnosis/results/attribution/) · [실험 상세 기록](260920_agent%20failure%20diagnosis/docs/experiment_details.md)
+[데이터셋별 최종 실험 결과와 진단 커버리지](260920_agent%20failure%20diagnosis/README.md#논문-실험-결과)
 
 ## 실행 방법
 
@@ -55,7 +38,7 @@ python test_offline.py
 python checklist.py --selftest
 ```
 
-전체 실험을 재현하려면 `data/raw/`에 아래 원본 데이터를 갖춘 뒤 `python normalize.py`를 실행합니다. 공개 저장소에 일부 원본과 정답 파일이 빠져 있어 해당 파일은 별도로 준비해야 합니다.
+현재 저장소의 413건 실험 구성을 실행하려면 `data/raw/`에 아래 원본 데이터를 갖춘 뒤 `python normalize.py`를 실행합니다. 공개 저장소에 일부 원본과 정답 파일이 빠져 있어 해당 파일은 별도로 준비해야 합니다.
 
 | 벤치마크 | `data/raw/` 아래에 필요한 경로 |
 | --- | --- |
