@@ -1,0 +1,184 @@
+"""Offline accuracy, paired tests, repeat stability, trace-clustered bootstrap."""
+import argparse
+import itertools
+import json
+import math
+import random
+import statistics as st
+from collections import defaultdict
+from pathlib import Path
+import experiment as ex
+import transport as tr
+
+
+def mcnemar(b,c):
+    n=b+c
+    return min(1.,2*sum(math.comb(n,k) for k in range(min(b,c)+1))/2**n) if n else 1.
+
+
+def holm(ps):
+    out=[0.]*len(ps); current=0.
+    for rank,i in enumerate(sorted(range(len(ps)),key=ps.__getitem__)):
+        current=max(current,min(1.,(len(ps)-rank)*ps[i])); out[i]=current
+    return out
+
+
+def interval(values, iterations=5000, seed=20261227):
+    if not values: return None
+    rng=random.Random(seed); n=len(values)
+    means=sorted(sum(rng.choices(values,k=n))/n for _ in range(iterations))
+    return [means[int(.025*(iterations-1))],means[int(.975*(iterations-1))]]
+
+
+def permutation_p(values, iterations=10000, seed=20261227):
+    if not values: return None
+    observed=abs(sum(values)); rng=random.Random(seed); active=[v for v in values if v]
+    if not active: return 1.
+    if len(active)<=16:
+        sums=[abs(sum(v*s for v,s in zip(active,signs))) for signs in itertools.product((-1,1),repeat=len(active))]
+        return sum(v>=observed-1e-12 for v in sums)/len(sums)
+    extreme=sum(abs(sum(v*rng.choice((-1,1)) for v in active))>=observed-1e-12 for _ in range(iterations))
+    return (extreme+1)/(iterations+1)
+
+
+def norm_agent(a):
+    a=str(a or '').strip().lower()
+    return 'orchestrator' if a.startswith('orchestrator (') else a
+
+
+def score(t,r,metric='step'):
+    g=t['gold']
+    if metric!='who' and (type(g.get('step')) is not int or not 0<=g['step']<len(t['steps'])): return None
+    if not r or r.get('errors'): return 0
+    p=r.get('pred') or {}
+    if metric.startswith('within'):
+        return int(type(p.get('step')) is int and abs(p['step']-g['step'])<=int(metric[6:]))
+    step=type(p.get('step')) is int and p['step']==g['step']
+    who=(norm_agent(p.get('agent'))==norm_agent(g['agent'])) if t['benchmark']=='WhoWhen' else p.get('module')==g['module']
+    return int(step if metric=='step' else who if metric=='who' else step and who)
+
+
+def report(traces, rows, iterations=5000):
+    gold={t['trace_id']:t for t in traces}; groups=defaultdict(dict)
+    for r in rows:
+        if r['trace_id'] in gold: groups[r['model'],r['run_id'],r['method']][r['trace_id']]=r
+    summaries=[]; pairs=[]; repeats=[]; clustered=[]
+    scopes={'ALL':traces}
+    for t in traces: scopes.setdefault(t['benchmark']+'/'+t['subset'],[]).append(t)
+    for (model,run,method),preds in sorted(groups.items()):
+        for scope,ts in scopes.items():
+            entry={'model':model,'run_id':run,'method':method,'scope':scope,'n':len(ts),
+                   'present':sum(t['trace_id'] in preds and not preds[t['trace_id']].get('missing_result') for t in ts),
+                   'api_or_schema_errors':sum(bool(preds.get(t['trace_id'],{}).get('errors')) for t in ts),
+                   'log_truncated_n':sum(bool(preds.get(t['trace_id'],{}).get('log',{}).get('input_truncated')) for t in ts)}
+            for metric in ('step','who','joint','within1','within3','within5'):
+                vals=[score(t,preds.get(t['trace_id']),metric) for t in ts]
+                vals=[v for v in vals if v is not None]
+                entry[metric]=st.mean(vals) if vals else None
+                entry[metric+'_n']=len(vals)
+            entry['cost_usd']=sum(preds.get(t['trace_id'],{}).get('usage',{}).get('cost',0) for t in ts)
+            entry['calls']=sum(preds.get(t['trace_id'],{}).get('usage',{}).get('calls',0) for t in ts)
+            covers=[preds[t['trace_id']]['assessable_fraction'] for t in ts if t['trace_id'] in preds and 'assessable_fraction' in preds[t['trace_id']]]
+            entry['assessable_fraction']=st.mean(covers) if covers else None
+            summaries.append(entry)
+    valid_scopes={scope:[t for t in ts if score(t,None) is not None] for scope,ts in scopes.items()}
+    for model,run in sorted({(k[0],k[1]) for k in groups}):
+        for base in ('aao','sbs','all12'):
+            a=groups.get((model,run,'proposed')); b=groups.get((model,run,base))
+            if a is None or b is None: continue
+            for scope,ts in valid_scopes.items():
+                if not ts: continue
+                ids=[t['trace_id'] for t in ts]
+                diffs=[score(gold[i],a.get(i))-score(gold[i],b.get(i)) for i in ids]
+                wins=sum(v==1 for v in diffs); losses=sum(v==-1 for v in diffs)
+                pairs.append({'model':model,'run_id':run,'scope':scope,'contrast':'proposed-'+base,
+                              'n':len(ids),'delta':st.mean(diffs),'ci95':interval(diffs,iterations),
+                              'wins':wins,'losses':losses,'p':mcnemar(wins,losses)})
+    for r,p in zip(pairs,holm([r['p'] for r in pairs])): r['p_holm']=p
+    for model,method in sorted({(k[0],k[2]) for k in groups}):
+        runs=sorted(k[1] for k in groups if k[0]==model and k[2]==method)
+        for scope,ts in scopes.items():
+            entries=[r for r in summaries if r['model']==model and r['method']==method and r['scope']==scope]
+            vals=[r['step'] for r in entries if r['step'] is not None]; agreement=[]
+            for ra,rb in itertools.combinations(runs,2):
+                for t in ts:
+                    a=groups[model,ra,method].get(t['trace_id']); b=groups[model,rb,method].get(t['trace_id'])
+                    if a and b and not a.get('errors') and not b.get('errors'):
+                        pa=a.get('pred',{}); pb=b.get('pred',{})
+                        if type(pa.get('step')) is int and type(pb.get('step')) is int:
+                            agreement.append(pa['step']==pb['step'])
+            repeats.append({'model':model,'method':method,'scope':scope,'runs':runs,'accuracy_mean':st.mean(vals) if vals else None,
+                            'accuracy_sd':st.stdev(vals) if len(vals)>1 else None,
+                            'step_prediction_agreement':st.mean(agreement) if agreement else None,
+                            'agreement_pairs_n':len(agreement)})
+    for model in sorted({k[0] for k in groups}):
+        for base in ('aao','sbs','all12'):
+            runs=sorted({k[1] for k in groups if k[0]==model and k[2]=='proposed'} &
+                        {k[1] for k in groups if k[0]==model and k[2]==base})
+            if not runs: continue
+            for scope,ts in valid_scopes.items():
+                if not ts: continue
+                diffs=[st.mean(score(t,groups[model,r,'proposed'].get(t['trace_id']))-
+                               score(t,groups[model,r,base].get(t['trace_id'])) for r in runs) for t in ts]
+                clustered.append({'model':model,'scope':scope,'contrast':'proposed-'+base,'run_ids':runs,
+                                  'n_trace_clusters':len(ts),'delta':st.mean(diffs),'ci95':interval(diffs,iterations),
+                                  'p':permutation_p(diffs,iterations*2)})
+    for r,p in zip(clustered,holm([r['p'] for r in clustered])):r['p_holm']=p
+    return {'per_run':summaries,'paired_per_run':pairs,'repeat_stability':repeats,'paired_across_runs':clustered,
+            'notes':['Missing expected predictions and API/schema errors count incorrect.',
+                     'Primary: exact step, valid gold only (333/334). Who/joint secondary; denominators recorded per metric.',
+                     'Holm families: all per-run tests; separately all across-run tests in this report.',
+                     'Across-run intervals resample traces with all repeats together; conditional on tested models/runs.',
+                     'Trace independence assumed; source-task correlation requires a validated coarser cluster mapping.',
+                     'Coverage is model-assessed observability, not diagnostic correctness or recall.',
+                     'Shared L0 usage is charged in each checklist arm; do not sum arms as actual invoice.',
+                     'No population-level generalization to arbitrary models from a few fixed model choices.']}
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--inputs',nargs='+',required=True,help='run folders with manifest.json/results.jsonl')
+    ap.add_argument('--out',default=str(ex.ROOT/'results/report.json'))
+    ap.add_argument('--bootstrap',type=int,default=5000)
+    a=ap.parse_args()
+    if a.bootstrap<100:ap.error('at least 100 bootstrap samples required')
+    traces=ex.load_data(); rows=[]; configs=[]; selected=None; seen=set()
+    for path in a.inputs:
+        folder=Path(path); manifest=json.loads((folder/'manifest.json').read_text(encoding='utf-8'))
+        cfg=manifest['config']; ids=set(cfg['selected_ids'])
+        if cfg['dataset_sha256']!=ex.digest(traces):ap.error('dataset mismatch')
+        if selected is not None and ids!=selected:ap.error('all inputs must select identical traces')
+        selected=ids; configs.append(cfg)
+        loaded=tr.latest(tr.read_jsonl(str(folder/'results.jsonl')),key=lambda r:(r['trace_id'],r['method'])) if (folder/'results.jsonl').exists() else []
+        for r in loaded:
+            key=(r['model'],r['run_id'],r['method'],r['trace_id'])
+            if key in seen:ap.error('duplicate model/run/method/trace across inputs')
+            seen.add(key)
+            if r['fingerprint']!=manifest['fingerprint'] or r['trace_id'] not in ids:ap.error('result/manifest mismatch')
+            if r['method'] not in cfg['methods'] or r['model']!=cfg['model'] or r['run_id']!=cfg['run_id']:ap.error('result identity mismatch')
+            if r['log']['log_sha256']!=cfg['log_hashes'][r['trace_id']]:ap.error('log hash mismatch')
+            rows.append(r)
+        present={(r['trace_id'],r['method']) for r in loaded}
+        for tid in ids:
+            for method in cfg['methods']:
+                if (tid,method) not in present:
+                    key=(cfg['model'],cfg['run_id'],method,tid)
+                    if key in seen:ap.error('duplicate model/run inputs')
+                    seen.add(key)
+                    rows.append({'trace_id':tid,'model':cfg['model'],'run_id':cfg['run_id'],'method':method,
+                                 'missing_result':True,'errors':{'missing':'no result row'},'pred':{}})
+    keys=('protocol','source_sha256','temperature','reasoning','max_tokens','context_used','instruction_reserve')
+    for cfg in configs[1:]:
+        if any(cfg[k]!=configs[0][k] for k in keys):ap.error('mixed protocol/temperature/budget; evaluate separately')
+        if cfg['log_hashes']!=configs[0]['log_hashes']:ap.error('different logs; use common --context-budget')
+    output=report([t for t in traces if t['trace_id'] in selected],rows,a.bootstrap)
+    output['input_manifests']=configs
+    p=Path(a.out);p.parent.mkdir(parents=True,exist_ok=True);p.write_text(json.dumps(output,ensure_ascii=False,indent=2),encoding='utf-8')
+    for r in output['repeat_stability']:
+        if r['scope']=='ALL':print(json.dumps(r,ensure_ascii=False))
+    for r in output['paired_across_runs']:
+        if r['scope']=='ALL':print(json.dumps(r,ensure_ascii=False))
+    print('Saved',p)
+
+
+if __name__=='__main__':main()
