@@ -8,13 +8,17 @@
 
 ## CMD 실행 설정
 openai/gpt-oss-20b
+openai/gpt-6-luna
+google/gemma-4-31b-it
 ```bat
 cd /d "C:\Users\sgrhe\OneDrive\문서\MAS_Experiments\261228_agent failure diagnosis_original_3.7_flash"
 set "PYTHONUTF8=1"
-set "MODEL=openai/gpt-6-luna"
-set "RESULT_MODEL=openai_gpt-6-luna"
+set "MODEL=google/gemma-4-31b-it"
+set "RESULT_MODEL=google_gemma-4-31b-it"
 set "EXPERIMENT_OPTIONS=--temperature 0 --max-tokens max --cache auto --workers 4"
 ```
+
+python -B tools/run_with_response_retry.py --model %MODEL% %EXPERIMENT_OPTIONS% --run-id r1 --stage 40 --run
 
 API 키와 기본 모델 설정은 .env에 복사되어 있다. 다른 모델을 사용하면 MODEL과 RESULT_MODEL을 함께 바꾼다. RESULT_MODEL은 모델 ID의 /를 _로 바꾼 값이다.
 

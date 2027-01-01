@@ -4,13 +4,14 @@ Windows **CMD(명령 프롬프트)** 기준이다. Python 표준 라이브러리
 기본 모델: **Gemini 3.7 Flash (`google/gemini-3.7-flash`)**.
 
 ## 1. 실행 설정
+deepseek/deepseek-v4.1-flash-1214
 anthropic/claude-haiku-5.5
-
+openai/gpt-6-luna
 ```bat
 cd /d "C:\Users\sgrhe\OneDrive\문서\MAS_Experiments\261228_agent failure diagnosis"
 set "PYTHONUTF8=1"
-set "MODEL=openai/gpt-6-luna"
-set "RESULT_MODEL=openai_gpt-6-luna"
+set "MODEL=deepseek/deepseek-v4.1-flash-1214"
+set "RESULT_MODEL=deepseek_deepseek-v4.1-flash-1214"
 set "EXPERIMENT_OPTIONS=--temperature 0 --max-tokens max"
 if not exist .env copy .env.example .env
 notepad .env
