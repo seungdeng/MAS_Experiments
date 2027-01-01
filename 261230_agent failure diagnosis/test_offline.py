@@ -52,7 +52,7 @@ class Tests(unittest.TestCase):
         self.assertEqual((args.workers,args.temperature,args.max_tokens,args.cache,args.reasoning),(4,0.0,'max','auto',None))
     def test_proposed_calls_original_three_layers(self):
         t=fixture();client=FakeClient();observed=e.ObservedClient(client);observed.begin()
-        actual=e.ckl_judge.judge_trace(observed,t)
+        actual=e.proposed_trace(observed,t)
         reference_client=FakeClient();reference=e.ckl_judge.judge_trace(reference_client,t)
         self.assertEqual(client.requests,reference_client.requests)
         for key in ('l0','l1','l2','asked'):self.assertEqual(actual[key],reference[key])
@@ -69,7 +69,7 @@ class Tests(unittest.TestCase):
         self.assertIsNone(row['l0']);self.assertEqual(len(client.requests),2)
         for layer,request in zip(('L1','L2'),client.requests):
             text=request['messages'][1]['content'][1]['text']
-            self.assertEqual(text,e.evidence_judge.grounded_instruction(e.ckl_judge.instr_upper(layer,list(e.ck.UPPER[layer])),list(e.ck.UPPER[layer])))
+            self.assertEqual(text,e.ckl_judge.instr_upper(layer,list(e.ck.UPPER[layer])) )
         prompt=e.attribute.build_instruction(t,'ckl',row,{'view':'applicable','layers':('L1','L2'),'indet':False})
         self.assertNotIn('Log properties',prompt);self.assertNotIn('L0-',prompt)
     def test_selected_findings_only_keeps_l0_gating(self):
@@ -97,11 +97,13 @@ class Tests(unittest.TestCase):
                 self.assertEqual(row['ckl_opts']['layers'],['L1','L2'])
                 final=row['audit'][-1]
                 actual=final['request_body']['messages'][1]['content']
-                findings=e.checklist_alignment.build_extension(t,row)
+                findings=e.checklist_findings(row)
                 expected=e.all_at_once_original.preview_messages(t,findings)
                 self.assertEqual(final['request_body']['messages'],expected)
                 self.assertNotIn('response_format',final['request_body'])
                 self.assertNotIn('Log properties',actual);self.assertNotIn('L0-',actual)
+                self.assertNotIn('### Step alignment',actual)
+                self.assertNotIn('### Required evidence grounding',actual)
             baseline=rows[e.ALL_AT_ONCE]
             actual=baseline['audit'][-1]['request_body']
             self.assertEqual(actual['messages'],e.all_at_once_original.preview_messages(t))

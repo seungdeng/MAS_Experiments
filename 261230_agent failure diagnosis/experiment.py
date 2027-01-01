@@ -12,13 +12,12 @@ import checklist as ck
 import ckl_judge
 import attribute
 import source_labels
-import evidence_judge
 import all_at_once_original
 import checklist_alignment
 import response_parsing
 from methods import *
 ROOT=Path(__file__).resolve().parent
-PROTOCOL='2026-12-31-v18-response-and-evidence-repair'
+PROTOCOL='2027-01-01-v19-original-checklist-findings-only'
 ALLOWED={('AEB','ALFWorld'):100,('AEB','GAIA'):50,('WhoWhen','HC'):58,('WhoWhen','AG'):126}
 
 
@@ -103,25 +102,28 @@ class ObservedClient:
 
 
 def proposed_trace(llm,trace):
-    return evidence_judge.proposed_trace(llm,trace,ckl_judge.judge_trace)
+    return ckl_judge.judge_trace(llm,trace)
 
 
 def all_items_trace(llm,trace):
-    """Condition C: grounded L1/L2 batches; bypass L0/gating only."""
-    adapter=evidence_judge.GroundedClient(llm,trace)
+    """Condition C: original L1/L2 batches; bypass L0/gating only."""
     row={'trace_id':trace['trace_id'],'benchmark':trace['benchmark'],'subset':trace['subset'],
          'model':llm.model,'l0':None,'asked':{}}
     log=tr.render_log(trace);usage={};errors={}
     for layer in ('L1','L2'):
         ids=list(ck.UPPER[layer]);row['asked'][layer]=ids
-        result,u=adapter.ask(log,ckl_judge.instr_upper(layer,ids));tr.add_usage(usage,u)
+        result,u=llm.ask(log,ckl_judge.instr_upper(layer,ids));tr.add_usage(usage,u)
         if '_error' in result:errors[layer]=result['_error']
         items=result.get('items') if isinstance(result.get('items'),dict) else {}
         # Full set disables dependency filtering in the original resolver; no L0 values are inferred or supplied.
         row[layer.lower()]=ck.resolve(layer,set(ck.L0),items)
     row['usage']=usage
     if errors:row['errors']=errors
-    return adapter.annotate(row)
+    return row
+
+
+def checklist_findings(diagnosis):
+    return attribute.checklist_block(diagnosis,view='applicable',layers=('L1','L2'),indet=False)
 
 
 def completed(path):return tr.done_ids(str(path))
@@ -139,7 +141,7 @@ def attribution_job(trace,method,llm,args,fingerprint,logs,diagnosis=None):
     llm.begin()
     opts={'view':'applicable','layers':('L1','L2'),'indet':False}
     if method!=ALL_AT_ONCE and diagnosis is None:raise ValueError('Checklist condition requires saved diagnosis')
-    findings='' if method==ALL_AT_ONCE else checklist_alignment.build_extension(trace,diagnosis)
+    findings='' if method==ALL_AT_ONCE else checklist_findings(diagnosis)
     row=all_at_once_original.run(llm,trace,findings=findings)
     row['method']=method
     row.update({'run_id':args.run_id,'fingerprint':fingerprint,'log':logs[trace['trace_id']],
@@ -148,8 +150,7 @@ def attribution_job(trace,method,llm,args,fingerprint,logs,diagnosis=None):
     if diagnosis is not None:
         row['ckl_opts']={**opts,'layers':list(opts['layers'])}
         row['ckl_model']=diagnosis.get('model')
-        row['alignment_version']=checklist_alignment.VERSION
-        row['alignment_instruction']=checklist_alignment.alignment_instruction(trace)
+        row['checklist_policy']='original diagnostic prompts; findings only; no evidence filtering or benchmark guidance'
         for key in ('l0','l1','l2','asked'):row[key]=diagnosis.get(key)
         # Preserve original attribution error/scoring semantics: diagnostic failures are recorded separately.
         if diagnosis.get('errors'):row['diagnostic_errors']=diagnosis['errors']
@@ -162,13 +163,6 @@ def attribution_job(trace,method,llm,args,fingerprint,logs,diagnosis=None):
             row['diagnostic_coverage']=sum(len(ck.askable(layer,present)) for layer in ('L1','L2'))/12
         else:row['diagnostic_coverage']=None
         row['findings_layers']=['L1','L2']
-        for key in ('evidence_version','raw_diagnostic_items','evidence_validation','evidence_rejected_ids','evidence_accepted_ids'):
-            row[key]=diagnosis.get(key)
-        checked=len(diagnosis.get('evidence_validation') or {})
-        row['diagnostic_validation_acceptance_fraction']=len(diagnosis.get('evidence_accepted_ids') or [])/checked if checked else None
-        supplied=sum(len(r.get('evidence') or []) for r in (diagnosis.get('raw_diagnostic_items') or {}).values() if isinstance(r,dict) and isinstance(r.get('evidence'),list))
-        matched=sum(len(r.get('evidence') or []) for r in (diagnosis.get('evidence_validation') or {}).values())
-        row['citation_match_fraction']=matched/supplied if supplied else None
     return row
 
 
@@ -181,7 +175,7 @@ def main():
     from progressive import selection_order,DEFAULT_SEED,STAGES,check_stage,run_lock
     ledger=verify_original_code()
     ap=argparse.ArgumentParser(description=__doc__);tr.add_llm_args(ap)
-    ap.add_argument('--run-id',default='repaired_alignment_r1')
+    ap.add_argument('--run-id',default='original_checklist_r1')
     ap.add_argument('--stage',type=int,choices=STAGES,default=40,help='nested selection: 40 (default), 80, or 334; same run ID to expand')
     ap.add_argument('--selection-seed',type=int,default=DEFAULT_SEED)
     ap.add_argument('--run',action='store_true')
@@ -191,7 +185,7 @@ def main():
     all_rows=load_data();rows=selection_order(all_rows,args.selection_seed);target=rows[:min(args.stage,len(rows))]
     for trace in rows:checklist_alignment.validate_trace(trace)
     print(json.dumps({'stage':args.stage,'n':len(target),'full_n':len(rows),'groups':{'/'.join(k):v for k,v in Counter((t['benchmark'],t['subset']) for t in target).items()},
-        'methods':METHODS,'workers':args.workers,'evidence_version':evidence_judge.VERSION,'attribution_findings_layers':['L1','L2'],
+        'methods':METHODS,'workers':args.workers,'protocol':PROTOCOL,'attribution_findings_layers':['L1','L2'],
         'diagnostic_batches':'original L0 -> L1 (3 items) -> L2 (9 items)','run_id':args.run_id},ensure_ascii=False))
     if not args.run:return
     args.model=args.model or tr.os.environ.get('DEFAULT_MODEL')
@@ -209,12 +203,9 @@ def main():
             'source_commit':ledger['source_commit'],'context_used':llm.ctx,'instruction_reserve':None,
             'sent_parameters':llm.params,'skipped_parameters':llm.skipped,'model_info':tr.model_table().get(llm.model),
             'attribution_input_layers':{ALL_AT_ONCE:[],PROPOSED_ALL_AT_ONCE:['L1','L2'],ALL_ITEMS_ALL_AT_ONCE:['L1','L2']},
-            'evidence_policy':{'version':evidence_judge.VERSION,'validation':'ERROR requires exact visible step/source citations; NO_ERROR permits absent evidence; supplied citations are validated; not semantic proof','result_source_aliases':'observation/tool_response only when the exact quote exists in the same-step recorded result source',
-                               'result_source_required_items':sorted(evidence_judge.RESULT_REQUIRED),
-                               'comparison_required_items':sorted(evidence_judge.COMPARISON_REQUIRED),
-                               'history_required_items':sorted(evidence_judge.HISTORY_REQUIRED)},
-            'baseline_policy':{**all_at_once_original.provenance(),'function':'all_at_once','answer_condition':'blank task answer','prompt':'original AST and original two messages','scope':'same original system, log, task and output instructions for A/B/C; B/C append checklist findings only','data_adaptation':'existing field caps; AEB normalized step-to-history adapter; no entry dropping','request_changes':'all final attributions use OpenRouter without forced JSON; existing model parameters except response_format','checklist_extension':'shared benchmark alignment and validated entry index map + applicable L1/L2 findings; appended after entire original prompt; no L0; INDETERMINATE omitted'},
-            'alignment_policy':{'version':checklist_alignment.VERSION,'scope':'B/C extension only; identical guidance by benchmark for both conditions','mapping':'validate each diagnostic index, speaker and clipped content against actual final history entry','baseline':'unchanged upstream system/user; no alignment extension','empty_findings':'retain benchmark guidance; explicitly state no assessable findings','interpretation':'A vs B/C compares checklist plus alignment; B vs C compares L0 selection under same alignment'},
+            'diagnostic_policy':{'prompts':'unchanged original ckl_judge.instr_l0/instr_upper','B':'original L0 gating then L1/L2 batches','C':'no L0; all 12 items in original L1/L2 batches','evidence_extension':False,'evidence_filtering':False},
+            'baseline_policy':{**all_at_once_original.provenance(),'function':'all_at_once','answer_condition':'blank task answer','prompt':'original AST and original two messages','scope':'A unchanged; B/C append original checklist_block only','data_adaptation':'existing field caps; AEB normalized step-to-history adapter; no entry dropping','request_changes':'all final attributions use OpenRouter without forced JSON; existing model parameters except response_format','checklist_extension':'applicable L1/L2 findings only; no L0; INDETERMINATE omitted; no extra empty-findings instructions'},
+            'alignment_policy':{'prompt_guidance':False,'mapping':'code validates diagnostic indices, task, speakers and content against final history; no mapping instructions appended','interpretation':'A vs B/C compares checklist provision; B vs C compares L0 selection'},
             'response_parser_policy':{'version':response_parsing.VERSION,'final_answer':'last labeled answer outside thought blocks; no step renumbering','diagnostic_json':'last complete items object; never invent missing braces or values'},
             'diagnostic_error_policy':'record separately; scoring uses predicted step only',
             'evaluation_policy':{'original_labels':'unchanged','out_of_range_original_step':'incorrect; included in denominator'}}
