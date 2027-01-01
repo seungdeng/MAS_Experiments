@@ -1,6 +1,11 @@
-# 실행 안내 — 간단판
-
-334건 · Step Accuracy · All-at-Once / Proposed / All 12 Diagnostic Items.
+## 돌려본 모델
+openai/gpt-oss-20b
+openai/gpt-6-luna
+google/gemma-4-31b-it
+google/gemini-2.5-flash-lite
+deepseek/deepseek-v4.1-flash-1214
+upstage/solar-mini-4-5
+anthropic/claude-haiku-5.5
 
 ## 파일
 
