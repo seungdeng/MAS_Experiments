@@ -88,7 +88,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(usage['calls'],2)
         self.assertEqual(observed.records()[-1]['complete_json_recovery'],parser.VERSION)
     def test_revalidation_is_counterfactual_not_new_final_inference(self):
-        t=fixture();old=e.proposed_trace(FakeClient(),t)
+        t=fixture();old=evidence.proposed_trace(FakeClient(),t,e.ckl_judge.judge_trace)
         for iid in old['raw_diagnostic_items']:old['raw_diagnostic_items'][iid].update(v=False,evidence=[])
         for layer in ('l1','l2'):
             for v in old[layer].values():v.update(status=e.ck.INDET,reason='evidence:missing_evidence')

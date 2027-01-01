@@ -47,12 +47,13 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(b.requests),3);self.assertEqual(len(c.requests),2)
         self.assertEqual(b.requests[0],old.requests[0])
         self.assertEqual(b.requests[1:],c.requests)
-        self.assertEqual(len(br['evidence_accepted_ids']),12)
+        self.assertNotIn('evidence_validation',br)
+        self.assertEqual(b.requests,old.requests)
         changed=copy.deepcopy(t);changed['gold']={'step':999,'agent':'wrong','module':'wrong'}
         other=FakeClient();e.proposed_trace(other,changed)
         self.assertEqual(b.requests,other.requests)
         self.assertIsNone(cr['l0'])
-    def test_invalid_quotes_omit_verdict_but_preserve_raw(self):
+    def test_active_original_diagnosis_is_not_filtered_by_citation_validator(self):
         class Fabricated(FakeClient):
             def ask(self,log,instruction,*args,**kwargs):
                 result,usage=super().ask(log,instruction,*args,**kwargs)
@@ -61,11 +62,10 @@ class Tests(unittest.TestCase):
                         v.update(v=True,step=1,why='UNSUPPORTED_FINDING',evidence=[{'step':1,'source':'agent_message','quote':'fabricated text'}])
                 return result,usage
         t=fixture();row=e.proposed_trace(Fabricated(),t)
-        self.assertEqual(len(row['evidence_rejected_ids']),12)
-        self.assertTrue(all(v['status']==e.ck.INDET for layer in ('l1','l2') for v in row[layer].values()))
-        self.assertTrue(all(v['v'] is True for v in row['raw_diagnostic_items'].values()))
+        self.assertNotIn('evidence_validation',row)
+        self.assertTrue(all(v['status']==e.ck.ERROR for layer in ('l1','l2') for v in row[layer].values()))
         prompt=e.attribute.build_instruction(t,'ckl',row,{'view':'applicable','layers':('L1','L2'),'indet':False})
-        self.assertNotIn('UNSUPPORTED_FINDING',prompt)
+        self.assertIn('UNSUPPORTED_FINDING',prompt)
         self.assertNotIn('L0-',prompt)
     def test_false_retained_and_null_stays_unknown(self):
         self.assertEqual(g.validate_item('L2-A2',{'v':False},self.c,3)['status'],'accepted')
